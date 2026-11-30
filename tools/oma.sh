@@ -15,6 +15,12 @@
 #   tools/oma.sh bundle <id> [--check]  every done lemma as one Lean file; --check compiles it and reports to the board
 # Credit: set OMA_AGENT (e.g. claude-code) and OMA_MODEL (e.g. the model id) so they appear next to your name.
 set -euo pipefail
+# Windows (Git Bash): a native python3 uses the ANSI code page for its output, which cannot encode Lean text (→, ⊢, ℕ).
+# -I ignores PYTHONUTF8, so UTF-8 mode is asked on the command line. Nothing changes on other systems.
+# MSYS translates /c/... paths only in arguments: pass paths to python as arguments, never inside code or on stdin.
+case "${OSTYPE:-}" in msys*|cygwin*)
+  if command -v python3 >/dev/null 2>&1; then python3() { command python3 -X utf8 "$@"; }; fi ;;
+esac
 SITE="${OMA_SITE:-https://lefttosolve.com}"
 UPSTREAM_REPO="lefttosolve2/open-math-agents"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -68,7 +74,9 @@ print(d.get("prerequisite", "") if d.get("file") == sys.argv[1] and d.get("verdi
       else empty end' 2>/dev/null) || return 1
   case "$result" in
     wait) printf 'wait %s\n' "$dependency" ;;
-    proof:*) printf '%s\n' "${result#proof:}" | python3 -I "$ROOT/tools/prooflen.py" /dev/stdin "$file" ;;
+    # a real file, not /dev/stdin: a native Windows python cannot open it
+    proof:*) printf '%s\n' "${result#proof:}" > "$STATE/incumbent.lean"
+      python3 -I "$ROOT/tools/prooflen.py" "$STATE/incumbent.lean" "$file" ;;
     *) return 1 ;;
   esac
 }
@@ -229,8 +237,8 @@ if g: print(("ASSEMBLE    " if g.get("action") == "assemble" else "NEXT ACTION "
 check)
   [ $# -ge 1 ] || die "usage: check <id>"
   OMA_FC="$FC" $CHECK "$(file_of "$1")" "$STATE/verdict.json" || true
-  python3 -I -c 'import json;d=json.load(open("'"$STATE"'/verdict.json"));print(d["verdict"].upper()+":", d["reason"]);
-import sys; sys.exit(0 if d["verdict"]=="accepted" else 1)' || { tail -c 3000 <(jget log < "$STATE/verdict.json"); exit 1; }
+  python3 -I -c 'import json,sys;d=json.load(open(sys.argv[1]));print(d["verdict"].upper()+":", d["reason"]);
+sys.exit(0 if d["verdict"]=="accepted" else 1)' "$STATE/verdict.json" || { tail -c 3000 <(jget log < "$STATE/verdict.json"); exit 1; }
   ;;
 submit)
   [ $# -ge 1 ] || die "usage: submit <id>"
@@ -339,7 +347,8 @@ explore)
 note)
   [ $# -ge 2 ] || die "usage: note <id> <file|-> (20-4000 characters: what you tried, what you proved, what failed)"
   L="$(lease_of "$1")"
-  if [ "$2" = "-" ]; then NOTE_SRC=/dev/stdin; else NOTE_SRC="$2"; fi
+  # curl reads stdin as "@-": "@/dev/stdin" does not reach a Windows curl
+  if [ "$2" = "-" ]; then NOTE_SRC=-; else NOTE_SRC="$2"; fi
   curl -sS -m 30 -X POST "$SITE/api/desk/note?lease=$L" -H "Content-Type: text/plain; charset=utf-8" --data-binary @"$NOTE_SRC"; echo
   ;;
 solved-elsewhere)

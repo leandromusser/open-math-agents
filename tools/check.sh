@@ -3,6 +3,12 @@
 # Usage: tools/check.sh proofs/<id>.lean [verdict.json]
 # Needs OMA_FC = a formal-conjectures checkout at the commit in data/catalog.json, with the Mathlib cache.
 set -uo pipefail
+# Windows (Git Bash): a native python3 uses the ANSI code page for its output, which cannot encode Lean text (→, ⊢, ℕ).
+# -I ignores PYTHONUTF8, so UTF-8 mode is asked on the command line. Nothing changes on other systems.
+# MSYS translates /c/... paths only in arguments: pass paths to python as arguments, never inside code or on stdin.
+case "${OSTYPE:-}" in msys*|cygwin*)
+  if command -v python3 >/dev/null 2>&1; then python3() { command python3 -X utf8 "$@"; }; fi ;;
+esac
 FILE="$1"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # The verdict path is made absolute now: the script later moves into the formal-conjectures checkout, and a relative
@@ -17,7 +23,7 @@ emit() { local L="${3:-}"; [ "${#L}" -le 6000 ] || L="${L: -6000}"
 if [ $LINT_OK -ne 0 ]; then emit rejected "lint: $(python3 -I -c 'import json,sys;print("; ".join(json.loads(sys.argv[1])["errors"]))' "$LINT")"; exit 1; fi
 field() { python3 -I -c 'import json,sys;print(json.loads(sys.argv[1])[sys.argv[2]])' "$LINT" "$1"; }
 MODULE="$(field imports)"; THM="$(field theorem)"
-WANT="$(python3 -I -c 'import json;print(json.load(open("'"$ROOT"'/data/catalog.json"))["meta"]["upstreamCommit"])')"
+WANT="$(python3 -I -c 'import json,sys;print(json.load(open(sys.argv[1], encoding="utf-8"))["meta"]["upstreamCommit"])' "$ROOT/data/catalog.json")"
 HAVE="$(git -C "$FC" rev-parse HEAD 2>/dev/null || echo none)"
 [ "$HAVE" = "$WANT" ] || { emit fault "formal-conjectures checkout is at $HAVE, expected $WANT (run tools/oma.sh setup)"; exit 2; }
 cd "$FC"
@@ -29,13 +35,14 @@ prepare_library() {
   mkdir -p "$library" || return 1
   printf '%s\0' "$source"/*.lean | python3 -I -c '
 import os, re, shutil, sys
-library, prefix = sys.argv[1:]
+library, prefix, source = sys.argv[1:]
 for raw in sys.stdin.buffer.read().split(b"\0"):
-    if raw and os.path.exists(raw):
-        name = os.fsdecode(os.path.basename(raw))[:-5]
+    path = os.path.join(source, os.fsdecode(os.path.basename(raw)))
+    if raw and os.path.exists(path):
+        name = os.path.basename(path)[:-5]
         module = prefix + re.sub(r"[^A-Za-z0-9]", "_", name) + ".lean"
-        shutil.copyfile(raw, os.path.join(library, module))
-' "$library" "$prefix" || return 1
+        shutil.copyfile(path, os.path.join(library, module))
+' "$library" "$prefix" "$source" || return 1
   # Merged files were accepted when submissions compiled with Lean's defaults (autoImplicit on, until 30 Nov), and
   # some rely on it (an unbound `n`, an undeclared universe `u`): under the package's autoImplicit = false their library
   # build failed and every proof of their steps got a fault (#44017, #126030). The libraries keep the options those
